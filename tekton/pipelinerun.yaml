@@ -1,0 +1,28 @@
+
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: notes-api-run-
+spec:
+  pipelineRef:
+    name: notes-api-pipeline
+  taskRunTemplate:
+    serviceAccountName: pipeline
+  params:
+    - name: repo-url
+      value: REPO_URL_A_REMPLACER
+    - name: revision
+      value: main
+    - name: image-name
+      value: notes-api
+    - name: deploy
+      value: "true"
+  workspaces:
+    - name: source
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 1Gi
