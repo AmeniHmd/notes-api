@@ -1,0 +1,45 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-init
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: psql
+          image: quay.io/sclorg/postgresql-15-c9s:latest
+          envFrom:
+            - secretRef:
+                name: postgres-credentials
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: POSTGRESQL_PASSWORD
+          command:
+            - /bin/sh
+            - -c
+            - |
+              until pg_isready -h postgres -p 5432; do
+                echo "Attente de PostgreSQL..."
+                sleep 3
+              done
+
+              echo "Initialisation de la base..."
+              psql -v ON_ERROR_STOP=1 \
+                -h postgres \
+                -U "$POSTGRESQL_USER" \
+                -d "$POSTGRESQL_DATABASE" \
+                -f /sql/init.sql
+          volumeMounts:
+            - name: sql
+              mountPath: /sql
+              readOnly: true
+
+      volumes:
+        - name: sql
+          configMap:
+            name: db-init-sql
