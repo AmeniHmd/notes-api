@@ -1,121 +1,4 @@
-apiVersion: tekton.dev/v1
-kind: Task
-metadata:
-  name: git-clone
-spec:
-  params:
-    - name: repo-url
-      type: string
-    - name: revision
-      type: string
-      default: main
-  workspaces:
-    - name: source
-  results:
-    - name: commit
-      description: Hash court du commit
-  steps:
-    - name: clone
-      image: alpine/git
-      workingDir: $(workspaces.source.path)
-      script: |
-        #!/bin/sh
-        set -e
-        rm -rf source
-        mkdir source
-        cd source
 
-        git clone "$(params.repo-url)" .
-        git checkout "$(params.revision)"
-
-        SHA=$(git rev-parse --short=7 HEAD)
-        echo "Commit : ${SHA}"
-        printf "%s" "${SHA}" > $(results.commit.path)
-
----
-apiVersion: tekton.dev/v1
-kind: Task
-metadata:
-  name: build-image
-spec:
-  params:
-    - name: image
-      type: string
-    - name: tag
-      type: string
-  workspaces:
-    - name: source
-  results:
-    - name: image-url
-
-  steps:
-    - name: build
-      image: quay.io/buildah/stable
-      workingDir: $(workspaces.source.path)/source
-
-      env:
-        - name: BUILDAH_ISOLATION
-          value: chroot
-        - name: STORAGE_DRIVER
-          value: vfs
-        - name: TMPDIR
-          value: $(workspaces.source.path)/.buildah-tmp
-
-      securityContext:
-        runAsUser: 0
-        capabilities:
-          add:
-            - SETFCAP
-
-      script: |
-        #!/bin/bash
-        set -e
-
-        mkdir -p "${TMPDIR}"
-
-        SA_DIR=/var/run/secrets/kubernetes.io/serviceaccount
-        TOKEN=$(cat "${SA_DIR}/token")
-
-        mkdir -p /tmp/certs
-        cp "${SA_DIR}/service-ca.crt" /tmp/certs/ca.crt
-
-        IMG="$(params.image):$(params.tag)"
-        LATEST="$(params.image):latest"
-
-        buildah --storage-driver=vfs bud -t "${IMG}" .
-        buildah --storage-driver=vfs tag "${IMG}" "${LATEST}"
-
-        for T in "${IMG}" "${LATEST}"; do
-          buildah --storage-driver=vfs push \
-            --cert-dir=/tmp/certs \
-            --creds="pipeline:${TOKEN}" "${T}"
-        done
-
-        printf "%s" "${IMG}" > $(results.image-url.path)
-
----
-apiVersion: tekton.dev/v1
-kind: Task
-metadata:
-  name: deploy-api
-spec:
-  params:
-    - name: image
-      type: string
-    - name: commit
-      type: string
-  workspaces:
-    - name: source
-  steps:
-    - name: deploy
-      image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
-      workingDir: $(workspaces.source.path)/source
-
-      script: |
-        #!/bin/bash
-        set -e
-
-#####
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
@@ -152,18 +35,16 @@ spec:
         mkdir source
         cd source
 
+        echo "== Clonage du depot"
         git clone "$(params.repo-url)" .
         git checkout "$(params.revision)"
 
         SHA=$(git rev-parse --short=7 HEAD)
 
         echo "Commit : ${SHA}"
-        ls -la
-
         printf "%s" "${SHA}" > $(results.commit.path)
 
 ---
-#####
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
@@ -215,15 +96,34 @@ spec:
         test -f requirements.txt
         test -f app.py
 
+        # Authentification au registre OpenShift
         SA_DIR=/var/run/secrets/kubernetes.io/serviceaccount
+
+        echo "== Verification du token"
+        test -s "${SA_DIR}/token" || {
+          echo "ERREUR : token introuvable"
+          exit 1
+        }
+
         TOKEN=$(cat "${SA_DIR}/token")
 
-        mkdir -p /tmp/certs
-        cp "${SA_DIR}/service-ca.crt" /tmp/certs/ca.crt
+        # Certificat du registre OpenShift
+        CERT_DIR=/tekton-custom-certs
+
+        echo "== Verification du certificat"
+        ls -la "${CERT_DIR}" || true
+
+        test -s "${CERT_DIR}/service-ca.crt" || {
+          echo "ERREUR : certificat OpenShift introuvable"
+          exit 1
+        }
+
+        echo "== Token et certificat disponibles"
 
         IMG="$(params.image):$(params.tag)"
         LATEST="$(params.image):latest"
 
+        # Construction de l'image
         echo "== Construction de ${IMG}"
 
         buildah bud \
@@ -233,18 +133,20 @@ spec:
           -f Dockerfile \
           -t "${IMG}" .
 
+        # Tag latest
         echo "== Tag latest"
 
         buildah tag \
           --storage-driver=vfs \
           "${IMG}" "${LATEST}"
 
+        # Push vers le registre interne
         echo "== Push des images"
 
         for T in "${IMG}" "${LATEST}"; do
           buildah push \
             --storage-driver=vfs \
-            --cert-dir=/tmp/certs \
+            --cert-dir="${CERT_DIR}" \
             --creds="pipeline:${TOKEN}" \
             "${T}"
         done
@@ -254,7 +156,6 @@ spec:
         echo "== Build et push termines"
 
 ---
-#####
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
@@ -286,6 +187,7 @@ spec:
         oc apply -f k8s/service.yaml
 
         echo "== Deploiement de notes-api"
+        echo "Image : $(params.image)"
 
         oc set image --local \
           -f k8s/deployment.yaml \
@@ -306,9 +208,6 @@ spec:
         echo "== Deploiement termine"
 
 ---
-# ==========================================
-# TASK 4 : SMOKE TEST
-# ==========================================
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
@@ -366,9 +265,6 @@ spec:
         echo "== Tous les smoke-tests sont OK"
 
 ---
-# ==========================================
-# TASK 5 : ROLLBACK AUTOMATIQUE
-# ==========================================
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
@@ -403,6 +299,7 @@ spec:
           echo "== Echec detecte"
 
           if oc get deployment/$(params.deployment-name) >/dev/null 2>&1; then
+
             echo "== Rollback automatique"
 
             oc rollout undo \
@@ -413,6 +310,7 @@ spec:
               --timeout=180s
 
             echo "== Rollback termine"
+
           else
             echo "Aucun Deployment existant a restaurer"
           fi
