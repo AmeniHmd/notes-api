@@ -1,0 +1,43 @@
+
+apiVersion: monitoring.coreos.com/v1beta1
+kind: AlertmanagerConfig
+metadata:
+  name: notes-api-alertmanager
+  namespace: tp-etudiant03
+
+spec:
+  route:
+    receiver: slack
+    groupBy:
+      - alertname
+      - namespace
+    groupWait: 10s
+    groupInterval: 30s
+    repeatInterval: 1h
+
+    routes:
+      - receiver: critical
+        matchers:
+          - name: severity
+            value: critical
+            matchType: "="
+
+  receivers:
+    - name: slack
+      slackConfigs:
+        - channel: "#alert-ocp"
+          sendResolved: true
+          title: '{{ .Status }} | {{ .CommonLabels.alertname }} | {{ .CommonLabels.namespace }}'
+
+    - name: critical
+      slackConfigs:
+        - channel: "#alert-ocp"
+          sendResolved: true
+          title: '{{ .Status }} | {{ .CommonLabels.alertname }} | {{ .CommonLabels.namespace }}'
+
+      emailConfigs:
+        - to: "amani.hmidi.ds@gmail.com"
+          sendResolved: true
+          headers:
+            - key: Subject
+              value: '{{ .Status }} | {{ .CommonLabels.alertname }} | {{ .CommonLabels.namespace }}'

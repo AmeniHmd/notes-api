@@ -1,0 +1,148 @@
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: notes-api-alertes
+  namespace: tp-etudiant03
+spec:
+  groups:
+    - name: notes-api.rules
+      rules:
+
+        # 1. API indisponible pendant 1 minute
+        - alert: NotesApiIndisponible
+          expr: |
+            kube_deployment_status_replicas_available{
+              namespace="tp-etudiant03",
+              deployment="notes-api"
+            } == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "API notes-api indisponible"
+            description: "Aucun replica disponible depuis 1 minute."
+
+        # 2. Nombre de replicas insuffisant
+        - alert: NotesApiDegradee
+          expr: |
+            kube_deployment_status_replicas_available{
+              namespace="tp-etudiant03",
+              deployment="notes-api"
+            }
+            <
+            kube_deployment_spec_replicas{
+              namespace="tp-etudiant03",
+              deployment="notes-api"
+            }
+          for: 3m
+          labels:
+            severity: warning
+          annotations:
+            summary: "API notes-api degradee"
+            description: "Moins de replicas disponibles que demandes."
+
+        # 3. Plus de 2 redemarrages en 5 minutes
+        - alert: NotesApiRedemarrages
+          expr: |
+            sum(
+              increase(
+                kube_pod_container_status_restarts_total{
+                  namespace="tp-etudiant03",
+                  pod=~"notes-api-[a-z0-9]+-[a-z0-9]+",
+                  container="notes-api"
+                }[5m]
+              )
+            ) > 2
+          labels:
+            severity: warning
+          annotations:
+            summary: "Redemarrages excessifs de notes-api"
+            description: "Plus de 2 redemarrages en 5 minutes."
+
+        # 4. PostgreSQL arrete pendant 1 minute
+        - alert: PostgresArrete
+          expr: |
+            kube_statefulset_status_replicas_ready{
+              namespace="tp-etudiant03",
+              statefulset="postgres"
+            } == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "PostgreSQL indisponible"
+            description: "Aucun replica PostgreSQL pret depuis 1 minute."
+
+        # 5. Disque PostgreSQL rempli a plus de 80 %
+        - alert: PostgresDisquePresquePlein
+          expr: |
+            (
+              kubelet_volume_stats_used_bytes{
+                namespace="tp-etudiant03",
+                persistentvolumeclaim="data-postgres-0"
+              }
+              /
+              kubelet_volume_stats_capacity_bytes{
+                namespace="tp-etudiant03",
+                persistentvolumeclaim="data-postgres-0"
+              }
+            ) > 0.80
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Disque PostgreSQL presque plein"
+            description: "Le PVC PostgreSQL depasse 80 % d'utilisation."
+
+        # 6. Plus de 5 % de reponses HTTP 5xx
+        - alert: NotesApiErreurs5xx
+          expr: |
+            (
+              sum(
+                rate(
+                  notes_api_requests_total{
+                    namespace="tp-etudiant03",
+                    status=~"5.."
+                  }[2m]
+                )
+              )
+              /
+              clamp_min(
+                sum(
+                  rate(
+                    notes_api_requests_total{
+                      namespace="tp-etudiant03"
+                    }[2m]
+                  )
+                ),
+                0.001
+              )
+            ) > 0.05
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Taux d'erreurs HTTP 5xx eleve"
+            description: "Plus de 5 % de reponses HTTP 5xx."
+
+        # 7. Temps de reponse p95 superieur a 1 seconde
+        - alert: NotesApiLente
+          expr: |
+            histogram_quantile(
+              0.95,
+              sum by (le) (
+                rate(
+                  notes_api_request_duration_seconds_bucket{
+                    namespace="tp-etudiant03"
+                  }[5m]
+                )
+              )
+            ) > 1
+          for: 3m
+          labels:
+            severity: warning
+          annotations:
+            summary: "API notes-api lente"
+            description: "Le p95 du temps de reponse depasse 1 seconde."
+
