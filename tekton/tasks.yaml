@@ -74,7 +74,7 @@ spec:
         mkdir -p "${TMPDIR}"
 
         SA_DIR=/var/run/secrets/kubernetes.io/serviceaccount
-        TOKEN=$(cat "${SA_DIR}/token)
+        TOKEN=$(cat "${SA_DIR}/token")
 
         mkdir -p /tmp/certs
         cp "${SA_DIR}/service-ca.crt" /tmp/certs/ca.crt
