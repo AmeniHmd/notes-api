@@ -115,22 +115,200 @@ spec:
         #!/bin/bash
         set -e
 
-        echo "Application du Service"
+#####
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: git-clone
+spec:
+  params:
+    - name: repo-url
+      type: string
+    - name: revision
+      type: string
+      default: main
+
+  workspaces:
+    - name: source
+
+  results:
+    - name: commit
+      description: Hash court du commit Git
+
+  steps:
+    - name: clone
+      image: alpine/git
+      workingDir: $(workspaces.source.path)
+
+      env:
+        - name: HOME
+          value: /tmp
+
+      script: |
+        #!/bin/sh
+        set -e
+
+        rm -rf source
+        mkdir source
+        cd source
+
+        git clone "$(params.repo-url)" .
+        git checkout "$(params.revision)"
+
+        SHA=$(git rev-parse --short=7 HEAD)
+
+        echo "Commit : ${SHA}"
+        ls -la
+
+        printf "%s" "${SHA}" > $(results.commit.path)
+
+---
+#####
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: build-image
+spec:
+  params:
+    - name: image
+      type: string
+    - name: tag
+      type: string
+
+  workspaces:
+    - name: source
+
+  results:
+    - name: image-url
+      description: Image avec son tag Git
+
+  steps:
+    - name: build
+      image: quay.io/buildah/stable:v1.42.0
+      workingDir: $(workspaces.source.path)/source
+
+      env:
+        - name: HOME
+          value: /tmp
+        - name: BUILDAH_ISOLATION
+          value: chroot
+        - name: STORAGE_DRIVER
+          value: vfs
+
+      securityContext:
+        runAsUser: 0
+        capabilities:
+          add:
+            - SETFCAP
+
+      script: |
+        #!/bin/bash
+        set -e
+
+        echo "== Version Buildah"
+        buildah --version
+
+        echo "== Verification des fichiers"
+        pwd
+        ls -la
+        test -f Dockerfile
+        test -f requirements.txt
+        test -f app.py
+
+        SA_DIR=/var/run/secrets/kubernetes.io/serviceaccount
+        TOKEN=$(cat "${SA_DIR}/token")
+
+        mkdir -p /tmp/certs
+        cp "${SA_DIR}/service-ca.crt" /tmp/certs/ca.crt
+
+        IMG="$(params.image):$(params.tag)"
+        LATEST="$(params.image):latest"
+
+        echo "== Construction de ${IMG}"
+
+        buildah bud \
+          --storage-driver=vfs \
+          --isolation=chroot \
+          --layers=false \
+          -f Dockerfile \
+          -t "${IMG}" .
+
+        echo "== Tag latest"
+
+        buildah tag \
+          --storage-driver=vfs \
+          "${IMG}" "${LATEST}"
+
+        echo "== Push des images"
+
+        for T in "${IMG}" "${LATEST}"; do
+          buildah push \
+            --storage-driver=vfs \
+            --cert-dir=/tmp/certs \
+            --creds="pipeline:${TOKEN}" \
+            "${T}"
+        done
+
+        printf "%s" "${IMG}" > $(results.image-url.path)
+
+        echo "== Build et push termines"
+
+---
+#####
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: deploy-api
+spec:
+  params:
+    - name: image
+      type: string
+    - name: commit
+      type: string
+
+  workspaces:
+    - name: source
+
+  steps:
+    - name: deploy
+      image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
+      workingDir: $(workspaces.source.path)/source
+
+      env:
+        - name: HOME
+          value: /tmp
+
+      script: |
+        #!/bin/bash
+        set -e
+
+        echo "== Application du Service"
         oc apply -f k8s/service.yaml
 
-        echo "Déploiement image : $(params.image)"
+        echo "== Deploiement de notes-api"
 
         oc set image --local \
           -f k8s/deployment.yaml \
           notes-api="$(params.image)" \
           -o yaml | oc apply -f -
 
-        oc annotate deployment/notes-api --overwrite \
+        echo "== Annotation du deploiement"
+
+        oc annotate deployment/notes-api \
+          --overwrite \
           kubernetes.io/change-cause="tekton $(context.taskRun.name) - commit $(params.commit)"
 
-        oc rollout status deployment/notes-api --timeout=180s
+        echo "== Attente du rollout"
+
+        oc rollout status deployment/notes-api \
+          --timeout=180s
+
+        echo "== Deploiement termine"
 
 ---
+# ==========================================
+# TASK 4 : SMOKE TEST
+# ==========================================
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
@@ -140,9 +318,14 @@ spec:
     - name: base-url
       type: string
       default: http://notes-api:8080
+
   steps:
     - name: test
       image: registry.access.redhat.com/ubi9/ubi-minimal
+
+      env:
+        - name: HOME
+          value: /tmp
 
       script: |
         #!/bin/bash
@@ -151,32 +334,41 @@ spec:
         URL="$(params.base-url)"
 
         for EP in / /ready /candidats; do
+
+          echo "== Test ${EP}"
           CODE=000
 
           for i in 1 2 3 4 5; do
-            CODE=$(curl -s -o /tmp/out \
+
+            CODE=$(curl -s \
+              --max-time 10 \
+              -o /tmp/out \
               -w '%{http_code}' \
-              --max-time 5 "${URL}${EP}" || true)
+              "${URL}${EP}" || true)
 
             if [ "${CODE}" = "200" ]; then
               break
             fi
 
-            echo "${EP}: HTTP ${CODE}, nouvelle tentative..."
+            echo "HTTP ${CODE}, nouvelle tentative..."
             sleep 3
           done
 
           echo "${EP}: HTTP ${CODE}"
 
           if [ "${CODE}" != "200" ]; then
-            echo "ÉCHEC du smoke-test"
+            echo "ECHEC du smoke-test"
             exit 1
           fi
+
         done
 
-        echo "Smoke tests OK"
+        echo "== Tous les smoke-tests sont OK"
 
 ---
+# ==========================================
+# TASK 5 : ROLLBACK AUTOMATIQUE
+# ==========================================
 apiVersion: tekton.dev/v1
 kind: Task
 metadata:
@@ -194,6 +386,10 @@ spec:
     - name: rollback
       image: image-registry.openshift-image-registry.svc:5000/openshift/cli:latest
 
+      env:
+        - name: HOME
+          value: /tmp
+
       script: |
         #!/bin/bash
         set -e
@@ -204,12 +400,23 @@ spec:
         if [ "$(params.deploy-status)" = "Failed" ] || \
            [ "$(params.smoke-status)" = "Failed" ]; then
 
-          echo "Rollback automatique..."
-          oc rollout undo deployment/$(params.deployment-name)
+          echo "== Echec detecte"
 
-          oc rollout status \
-            deployment/$(params.deployment-name) \
-            --timeout=180s
+          if oc get deployment/$(params.deployment-name) >/dev/null 2>&1; then
+            echo "== Rollback automatique"
+
+            oc rollout undo \
+              deployment/$(params.deployment-name)
+
+            oc rollout status \
+              deployment/$(params.deployment-name) \
+              --timeout=180s
+
+            echo "== Rollback termine"
+          else
+            echo "Aucun Deployment existant a restaurer"
+          fi
+
         else
-          echo "Aucun rollback nécessaire"
+          echo "== Aucun rollback necessaire"
         fi
