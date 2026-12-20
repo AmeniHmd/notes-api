@@ -49,10 +49,13 @@ apiVersion: tekton.dev/v1
 kind: Task
 metadata:
   name: build-image
+
 spec:
   params:
     - name: image
       type: string
+      description: Image sans tag
+
     - name: tag
       type: string
 
@@ -61,7 +64,7 @@ spec:
 
   results:
     - name: image-url
-      description: Image avec son tag Git
+      description: Image complète avec tag Git
 
   steps:
     - name: build
@@ -84,7 +87,7 @@ spec:
 
       script: |
         #!/bin/bash
-        set -e
+        set -euo pipefail
 
         echo "== Version Buildah"
         buildah --version
@@ -95,35 +98,40 @@ spec:
         test -f Dockerfile
         test -f requirements.txt
         test -f app.py
+        echo "== Fichiers presents"
 
-        # Authentification au registre OpenShift
+        # 1. Authentification OpenShift
         SA_DIR=/var/run/secrets/kubernetes.io/serviceaccount
 
         echo "== Verification du token"
-        test -s "${SA_DIR}/token" || {
-          echo "ERREUR : token introuvable"
-          exit 1
-        }
-
+        test -s "${SA_DIR}/token"
         TOKEN=$(cat "${SA_DIR}/token")
 
-        # Certificat du registre OpenShift
-        CERT_DIR=/tekton-custom-certs
-
+        # 2. Certificat du registre
         echo "== Verification du certificat"
-        ls -la "${CERT_DIR}" || true
 
-        test -s "${CERT_DIR}/service-ca.crt" || {
-          echo "ERREUR : certificat OpenShift introuvable"
+        mkdir -p /tmp/certs
+
+        if [ -s "${SA_DIR}/service-ca.crt" ]; then
+          echo "Certificat depuis ServiceAccount"
+          cp "${SA_DIR}/service-ca.crt" /tmp/certs/ca.crt
+
+        elif [ -s /tekton-custom-certs/service-ca.crt ]; then
+          echo "Certificat depuis Tekton"
+          cp /tekton-custom-certs/service-ca.crt /tmp/certs/ca.crt
+
+        else
+          echo "ERREUR : aucun certificat disponible"
           exit 1
-        }
+        fi
 
-        echo "== Token et certificat disponibles"
+        echo "== Token et certificat OK"
 
+        # 3. Définir les images
         IMG="$(params.image):$(params.tag)"
         LATEST="$(params.image):latest"
 
-        # Construction de l'image
+        # 4. Construire l'image
         echo "== Construction de ${IMG}"
 
         buildah bud \
@@ -133,24 +141,25 @@ spec:
           -f Dockerfile \
           -t "${IMG}" .
 
-        # Tag latest
+        # 5. Tag latest
         echo "== Tag latest"
 
         buildah tag \
           --storage-driver=vfs \
           "${IMG}" "${LATEST}"
 
-        # Push vers le registre interne
+        # 6. Push vers le registre interne
         echo "== Push des images"
 
         for T in "${IMG}" "${LATEST}"; do
           buildah push \
             --storage-driver=vfs \
-            --cert-dir="${CERT_DIR}" \
+            --cert-dir=/tmp/certs \
             --creds="pipeline:${TOKEN}" \
             "${T}"
         done
 
+        # 7. Resultat Tekton
         printf "%s" "${IMG}" > $(results.image-url.path)
 
         echo "== Build et push termines"
