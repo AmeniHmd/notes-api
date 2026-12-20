@@ -1,0 +1,142 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notes-api-stable
+  labels:
+    app: notes-api-cn
+    track: stable
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: notes-api-cn
+      track: stable
+  template:
+    metadata:
+      labels:
+        app: notes-api-cn
+        track: stable
+    spec:
+      containers:
+        - name: notes-api
+          image: notes-api:v1
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: postgres-credentials
+          env:
+            - name: DB_HOST
+              value: postgres
+            - name: DB_PORT
+              value: "5432"
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notes-api-canary
+  labels:
+    app: notes-api-cn
+    track: canary
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: notes-api-cn
+      track: canary
+  template:
+    metadata:
+      labels:
+        app: notes-api-cn
+        track: canary
+    spec:
+      containers:
+        - name: notes-api
+          image: notes-api:v2
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: postgres-credentials
+          env:
+            - name: DB_HOST
+              value: postgres
+            - name: DB_PORT
+              value: "5432"
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notes-api-stable
+  labels:
+    app: notes-api-cn
+spec:
+  type: ClusterIP
+  selector:
+    app: notes-api-cn
+    track: stable
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notes-api-canary
+  labels:
+    app: notes-api-cn
+spec:
+  type: ClusterIP
+  selector:
+    app: notes-api-cn
+    track: canary
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
