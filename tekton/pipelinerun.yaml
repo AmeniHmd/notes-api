@@ -10,7 +10,7 @@ spec:
     serviceAccountName: pipeline
   params:
     - name: repo-url
-      value: REPO_URL_A_REMPLACER
+      value: https://repo-dev.efi-academy.com/AmaniHMD/notes-api.git
     - name: revision
       value: main
     - name: image-name
