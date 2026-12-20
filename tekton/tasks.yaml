@@ -47,13 +47,20 @@ spec:
     - name: source
   results:
     - name: image-url
+
   steps:
     - name: build
       image: quay.io/buildah/stable
       workingDir: $(workspaces.source.path)/source
+
       env:
         - name: BUILDAH_ISOLATION
           value: chroot
+        - name: STORAGE_DRIVER
+          value: vfs
+        - name: TMPDIR
+          value: $(workspaces.source.path)/.buildah-tmp
+
       securityContext:
         runAsUser: 0
         capabilities:
@@ -64,8 +71,10 @@ spec:
         #!/bin/bash
         set -e
 
+        mkdir -p "${TMPDIR}"
+
         SA_DIR=/var/run/secrets/kubernetes.io/serviceaccount
-        TOKEN=$(cat "${SA_DIR}/token")
+        TOKEN=$(cat "${SA_DIR}/token)
 
         mkdir -p /tmp/certs
         cp "${SA_DIR}/service-ca.crt" /tmp/certs/ca.crt
@@ -73,11 +82,11 @@ spec:
         IMG="$(params.image):$(params.tag)"
         LATEST="$(params.image):latest"
 
-        buildah bud --storage-driver=vfs -t "${IMG}" .
-        buildah tag --storage-driver=vfs "${IMG}" "${LATEST}"
+        buildah --storage-driver=vfs bud -t "${IMG}" .
+        buildah --storage-driver=vfs tag "${IMG}" "${LATEST}"
 
         for T in "${IMG}" "${LATEST}"; do
-          buildah push --storage-driver=vfs \
+          buildah --storage-driver=vfs push \
             --cert-dir=/tmp/certs \
             --creds="pipeline:${TOKEN}" "${T}"
         done
